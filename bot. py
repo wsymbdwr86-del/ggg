@@ -1,0 +1,118 @@
+import sqlite3
+import telebot
+from telebot import types
+
+BOT_TOKEN = "9017137559:AAGikuDDaBZwx3c-VLYmMiCgHIOT5dKkDPQ"
+bot = telebot.TeleBot(BOT_TOKEN)
+
+# إعداد قاعدة بيانات SQLite لحفظ المستخدمين الموثقين
+conn = sqlite3.connect("verified_users.db", check_same_thread=False)
+cursor = conn.cursor()
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS verified_users (
+    user_id INTEGER PRIMARY KEY,
+    first_name TEXT,
+    username TEXT,
+    phone_number TEXT,
+    verified_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+""")
+conn.commit()
+
+
+def is_user_verified(user_id):
+  cursor.execute(
+      "SELECT phone_number FROM verified_users WHERE user_id = ?", (user_id,)
+  )
+  return cursor.fetchone()
+
+
+def save_verified_user(user, phone_number):
+  cursor.execute(
+      """
+        INSERT INTO verified_users (user_id, first_name, username, phone_number)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            first_name = excluded.first_name,
+            username = excluded.username,
+            phone_number = excluded.phone_number
+    """,
+      (user.id, user.first_name, user.username, phone_number),
+  )
+  conn.commit()
+
+
+@bot.message_handler(commands=["start"])
+def send_welcome(message):
+  user_id = message.from_user.id
+  existing = is_user_verified(user_id)
+
+  if existing:
+    bot.send_message(
+        message.chat.id,
+        f"✅ حسابك موثق مسبقاً!\n📱 الرقم المسجل: `{existing[0]}`",
+        parse_mode="Markdown",
+        reply_markup=types.ReplyKeyboardRemove(),
+    )
+    return
+
+  # إنشاء زر طلب جهة الاتصال
+  markup = types.ReplyKeyboardMarkup(
+      resize_keyboard=True, one_time_keyboard=True
+  )
+  contact_btn = types.KeyboardButton(
+      text="📱 مشاركة رقم هاتفي للتحقق", request_contact=True
+  )
+  markup.add(contact_btn)
+
+  bot.send_message(
+      message.chat.id,
+      "أهلاً بك! 👋\n"
+      "للتأكد من أنك مستخدم حقيقي وتفعيل حسابك في البوت، يرجى الضغط على الزر أدناه لمشاركة رقم هاتفك طوعاً:",
+      reply_markup=markup,
+  )
+
+
+# استقبال جهة الاتصال من المستخدم
+@bot.message_handler(content_types=["contact"])
+def handle_contact(message):
+  if not message.contact:
+    return
+
+  # التحقق من أن الرقم يعود لنفس الشخص وليس رسالة محوّلة من شخص آخر
+  if message.contact.user_id != message.from_user.id:
+    bot.reply_to(
+        message,
+        "❌ خطأ في التحقق! يجب مشاركة رقم هاتفك الشخصي عبر الزر المخصص، وليس إعادة توجيه جهة اتصال أخرى.",
+    )
+    return
+
+  phone = message.contact.phone_number
+  if not phone.startswith("+"):
+    phone = f"+{phone}"
+
+  # حفظ البيانات في القاعدة
+  save_verified_user(message.from_user, phone)
+
+  # إزالة زر المشاركة وإرسال رسالة تأكيد
+  bot.send_message(
+      message.chat.id,
+      f"✅ **تم التحقق من حسابك بنجاح!**\n\n"
+      f"• **الاسم:** {message.from_user.first_name}\n"
+      f"• **المعرف (ID):** `{message.from_user.id}`\n"
+      f"• **رقم الهاتف:** `{phone}`",
+      parse_mode="Markdown",
+      reply_markup=types.ReplyKeyboardRemove(),
+  )
+
+
+# أمر للمشرف لعرض عدد الموثقين أو فحص مستخدم عبر ID
+@bot.message_handler(commands=["stats"])
+def check_stats(message):
+  cursor.execute("SELECT COUNT(*) FROM verified_users")
+  count = cursor.fetchone()[0]
+  bot.reply_to(message, f"📊 إجمالي الحسابات الموثقة: **{count}**", parse_mode="Markdown")
+
+
+print("Verification Bot is running...")
+bot.infinity_polling(skip_pending=True)
